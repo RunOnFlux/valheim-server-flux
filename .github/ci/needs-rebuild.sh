@@ -6,8 +6,8 @@
 # Writes to $GITHUB_OUTPUT: `version` (the upstream release tag without its leading v, which is
 # the tag the base image carries: 1.4.1) and `build` (true or false).
 #
-# A push or a manual run always builds. A SCHEDULED run builds only when there is something to
-# apply, because every image published as :latest restarts every server running it (FluxOS compares
+# A manual run always builds. A SCHEDULED run or a PUSH to main builds only when there is
+# something to apply, because every image published as :latest restarts every server running it (FluxOS compares
 # each app's tag digest every six hours and soft-redeploys onto a new one, players kicked), and a
 # rebuild of unchanged inputs still gets a new digest. Two things make a scheduled run build:
 #   1. upstream cut a new release: it differs from the com.runonflux.base-tag label of the
@@ -30,7 +30,20 @@ version="${version#v}"
 echo "version=${version}" >>"${out}"
 echo "newest upstream release: ${version}"
 
-if [ "${GITHUB_EVENT_NAME:-}" != "schedule" ]; then
+# This image takes no package updates on a schedule, so a build is never FOR package
+# updates: fresh is always false.
+echo "fresh=false" >>"${out}"
+
+# The revision the build records (FLUX_IMAGE_VERSION, the revision label, the commit tag): the
+# last commit that touched an input, so a commit to CI, tests or docs builds the image already
+# published - which .github/ci/publish-gate.sh refuses to push again.
+input_revision="$(git log -1 --format=%H -- Dockerfile scripts)"
+[ -n "${input_revision}" ] || input_revision="$(git rev-parse HEAD)"
+echo "revision=${input_revision}" >>"${out}"
+echo "image inputs last changed in ${input_revision:0:12}"
+
+# A manual run always builds; a push or a scheduled run only when upstream or an input changed.
+if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] || [ -z "${GITHUB_EVENT_NAME:-}" ]; then
   echo "build=true" >>"${out}"
   echo "a ${GITHUB_EVENT_NAME:-manual} run: building"
   exit 0

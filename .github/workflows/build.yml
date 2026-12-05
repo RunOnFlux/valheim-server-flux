@@ -2,8 +2,9 @@ name: Test, and rebuild on a new upstream release
 
 # Publishing :latest DOES reach running servers: FluxOS's image update service checks every
 # app's tag every six hours and soft-redeploys onto a new digest, which restarts the server. So a
-# scheduled run publishes only when there is something to apply (.github/ci/needs-rebuild.sh).
-# A push to main or a manual run always builds.
+# scheduled run or a push to main publishes only when there is something to apply
+# (.github/ci/needs-rebuild.sh); a manual run always builds. And no run pushes an image that is
+# the published one again (.github/ci/publish-gate.sh).
 
 on:
   schedule:
@@ -17,6 +18,11 @@ on:
         description: 'Upstream release to build on (e.g. 1.4.1). Blank = newest.'
         required: false
         default: ''
+      publish:
+        description: 'Push the image when it differs from the published one. false = build and compare only.'
+        type: boolean
+        required: false
+        default: true
 
 env:
   IMAGE_NAME: runonflux/valheim-server-flux
@@ -37,6 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.check.outputs.build }}
+      revision: ${{ steps.check.outputs.revision }}
       version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -59,17 +66,48 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      # Built first and pushed only when it is a different image from the published one: a
+      # build that came entirely from the cache is the published image again, and pushing it
+      # would still give :latest a new digest (a fresh attestation) - every server restarts for
+      # nothing. See .github/ci/publish-gate.sh.
+      - name: Build
+        id: candidate
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          provenance: false
+          outputs: type=oci,dest=/tmp/candidate.tar
+          build-args: |
+            BASE_TAG=${{ needs.check.outputs.version }}
+            FLUX_IMAGE_VERSION=${{ needs.check.outputs.revision }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.check.outputs.revision }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Same image as the published one?
+        id: gate
+        env:
+          METADATA: ${{ steps.candidate.outputs.metadata }}
+        run: |
+          config="$(jq -r '."containerimage.config.digest" // empty' <<<"${METADATA}")"
+          [ -n "${config}" ] || { echo "::error::the build reported no config digest"; exit 1; }
+          .github/ci/publish-gate.sh "${IMAGE_NAME}" "${config}"
+
+      # The same inputs again, every layer from the cache the step above just wrote.
+      - name: Push
+        if: steps.gate.outputs.publish == 'true' && github.event.inputs.publish != 'false'
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           build-args: |
             BASE_TAG=${{ needs.check.outputs.version }}
-            FLUX_IMAGE_VERSION=${{ github.sha }}
+            FLUX_IMAGE_VERSION=${{ needs.check.outputs.revision }}
           tags: |
             ${{ env.IMAGE_NAME }}:latest
-            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:${{ needs.check.outputs.revision }}
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ needs.check.outputs.revision }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
