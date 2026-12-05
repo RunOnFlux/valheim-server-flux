@@ -49,8 +49,23 @@ if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] || [ -z "${GITHUB_EVENT_NA
   exit 0
 fi
 
-labels="$(docker buildx imagetools inspect "${image}:latest" --format '{{json .Image}}' 2>/dev/null \
-  | jq -r '.["linux/amd64"].config.Labels // .config.Labels // {}' 2>/dev/null || echo '{}')"
+# The published :latest, read once. A failed read stops the check: deciding on a guess ("no
+# label, so build") would publish on an ordinary week. Only a missing tag or repository reads
+# as "nothing published".
+published_json=""
+published_err="$(mktemp)"
+if published_json="$(docker buildx imagetools inspect "${image}:latest" --format '{{json .Image}}' 2>"${published_err}")"; then
+  :
+elif grep -qiE ': not found$|manifest unknown|repository does not exist' "${published_err}"; then
+  published_json='{}'
+else
+  echo "::error::could not read ${image}:latest from the registry: $(tr '\n' ' ' <"${published_err}")"
+  rm -f "${published_err}"
+  exit 1
+fi
+rm -f "${published_err}"
+
+labels="$(jq -r '.["linux/amd64"].config.Labels // .config.Labels // {}' <<<"${published_json}" 2>/dev/null || echo '{}')"
 published_base="$(echo "${labels}" | jq -r '.["com.runonflux.base-tag"] // empty' 2>/dev/null || true)"
 published_rev="$(echo "${labels}" | jq -r '.["org.opencontainers.image.revision"] // empty' 2>/dev/null || true)"
 
