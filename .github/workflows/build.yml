@@ -53,6 +53,7 @@ jobs:
       - id: check
         env:
           FORCE_VERSION: ${{ github.event.inputs.force_version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/ci/needs-rebuild.sh "${IMAGE_NAME}" "${BASE_REPO}"
 
   build:

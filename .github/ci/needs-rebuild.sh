@@ -23,7 +23,21 @@ out="${GITHUB_OUTPUT:-/dev/stdout}"
 
 version="${FORCE_VERSION:-}"
 if [ -z "${version}" ]; then
-  version="$(curl -fsSL "https://api.github.com/repos/${repo}/releases/latest" | jq -r .tag_name)"
+  # Authenticated when GITHUB_TOKEN is set: an anonymous call is limited per runner IP, which
+  # the runners share, and a 403 there failed the weekly run (2026-12-15). Retries cover 403/5xx
+  # too; if the token itself is refused, one anonymous attempt follows.
+  url="https://api.github.com/repos/${repo}/releases/latest"
+  retry=(--retry 4 --retry-delay 10 --retry-all-errors)
+  release=""
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    echo "reading the newest release of ${repo}: with the workflow token"
+    release="$(curl -fsSL "${retry[@]}" -H "Authorization: Bearer ${GITHUB_TOKEN}" "${url}")" || release=""
+  fi
+  if [ -z "${release}" ]; then
+    echo "reading the newest release of ${repo}: anonymous"
+    release="$(curl -fsSL "${retry[@]}" "${url}")"
+  fi
+  version="$(jq -r .tag_name <<<"${release}")"
 fi
 version="${version#v}"
 [ -n "${version}" ] && [ "${version}" != null ] || { echo "::error::could not resolve a release of ${repo}"; exit 1; }
